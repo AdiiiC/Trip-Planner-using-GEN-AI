@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel, Field
 
-
 QuoteKind = Literal["mid_market", "destination_cash"]
 Confidence = Literal["official", "aggregator", "survey"]
 

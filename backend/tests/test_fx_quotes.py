@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from agents.fx_quotes import (
     FxQuoteBundle,
     parse_malaysia_johor,
