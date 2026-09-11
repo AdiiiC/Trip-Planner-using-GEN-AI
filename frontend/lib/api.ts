@@ -22,7 +22,8 @@ import type {
   PlaceDistance,
 } from "./types";
 import { authHeader } from "./authToken";
-import { API_BASE_URL as BASE, CACHE_TTL_MS, STORAGE_KEYS } from "./config";
+import { API_BASE_URL as BASE, CACHE_TTL_MS } from "./config";
+import type { FxQuotesResponse } from "./fxPlan";
 
 // ── sessionStorage TTL cache ─────────────────────────────────────────────────
 // Prevents identical queries from re-hitting the backend within a session.
@@ -230,6 +231,15 @@ export const api = {
     const rates = data.rates ?? {};
     setCached(key, rates);
     return rates;
+  },
+
+  getFxQuotes: async (force = false): Promise<FxQuotesResponse> => {
+    const res = await fetch(`${BASE}/api/fx/quotes${force ? "?force=true" : ""}`);
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(error.detail ?? res.statusText);
+    }
+    return res.json() as Promise<FxQuotesResponse>;
   },
 
   // ── New feature endpoints ────────────────────────────────────────────────

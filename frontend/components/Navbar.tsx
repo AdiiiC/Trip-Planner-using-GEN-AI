@@ -14,6 +14,7 @@ import {
   UtensilsCrossed,
   StampIcon,
   ChartNoAxesCombined,
+  CircleDollarSign,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,7 @@ import {
 const primary = [
   { label: "Planner", href: "/planner", icon: Route, kbd: "P" },
   { label: "Budget", href: "/budget", icon: Calculator, kbd: "B" },
+  { label: "Cash & FX", href: "/cash", icon: CircleDollarSign, kbd: "C" },
   { label: "Sightseeing", href: "/sightseeing", icon: MapPinned, kbd: "S" },
 ];
 

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search, Globe, Calculator, MapPin, Plane, Hotel,
-  UtensilsCrossed, ShieldCheck, Command as CommandIcon,
+  UtensilsCrossed, ShieldCheck, Command as CommandIcon, CircleDollarSign,
 } from "lucide-react";
 
 interface Item {
@@ -18,6 +18,7 @@ interface Item {
 const ITEMS: Item[] = [
   { label: "Trip Planner",   href: "/planner",     icon: Globe,           keywords: "itinerary plan ai generate multi city" },
   { label: "Budget",         href: "/budget",      icon: Calculator,      keywords: "cost money forex currency split" },
+  { label: "Cash & FX",      href: "/cash",        icon: CircleDollarSign, keywords: "cash usd notes exchange money changer rates rollover" },
   { label: "Sightseeing",    href: "/sightseeing", icon: MapPin,          keywords: "attractions things to do places" },
   { label: "Flights",        href: "/flights",     icon: Plane,           keywords: "flight airline ticket skyscanner price" },
   { label: "Hotels",         href: "/hotels",      icon: Hotel,           keywords: "stay accommodation booking room" },
@@ -52,8 +53,6 @@ export function CommandPalette() {
     );
   }, [query]);
 
-  useEffect(() => setActive(0), [query]);
-
   const go = (href: string) => {
     setOpen(false);
     setQuery("");
@@ -83,7 +82,10 @@ export function CommandPalette() {
               <input
                 autoFocus
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActive(0);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, results.length - 1)); }
                   if (e.key === "ArrowUp")   { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }

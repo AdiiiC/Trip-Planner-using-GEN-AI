@@ -44,6 +44,7 @@ from agents.export import ExportInput, build_ics
 from agents.extract_costs import ExtractCostsInput, extract_costs
 from agents.flights import FlightSearchInput, search_flights
 from agents.forex import HEADLINE_CURRENCIES, fetch_inr_rates
+from agents.fx_quotes import fetch_destination_quotes
 from agents.geospatial import (
     DistanceMatrixInput,
     PlaceSearchInput,
@@ -479,6 +480,30 @@ async def forex_endpoint(request: Request, base: str = "INR"):
     except Exception as exc:
         raise HTTPException(status_code=503, detail=_safe_error(exc, "forex"))
     return {"base": "INR", "rates": result.rates, "provider": result.provider}
+
+
+@app.get("/api/fx/quotes")
+@limiter.limit("15/minute")
+async def fx_quotes_endpoint(request: Request, force: bool = False):
+    """Cash-counter quotes with provenance, plus Indian retail benchmarks."""
+    try:
+        bundle = await fetch_destination_quotes(force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=_safe_error(exc, "destination forex quotes"))
+
+    warnings = list(bundle.warnings)
+    try:
+        india = await fetch_inr_rates(HEADLINE_CURRENCIES)
+        india_retail = {"rates": india.rates, "provider": india.provider}
+    except Exception:
+        india_retail = {"rates": {}, "provider": "unavailable"}
+        warnings.append("India retail rates are temporarily unavailable.")
+
+    return {
+        **bundle.model_dump(),
+        "warnings": warnings,
+        "india_retail": india_retail,
+    }
 
 
 # ── New feature endpoints ─────────────────────────────────────────────────────
