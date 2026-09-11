@@ -20,12 +20,15 @@ import { api } from "@/lib/api";
 import { STORAGE_KEYS } from "@/lib/config";
 import {
   buildFxPlan,
+  buildFxScenarios,
   DEFAULT_FX_PLAN,
+  DEFAULT_FX_SCENARIO_TARGETS,
   quoteForBand,
   type FxPlanLegInput,
   type FxPlannerInput,
   type FxQuote,
   type FxQuotesResponse,
+  type FxScenarioTargets,
   type MyrRolloverInput,
 } from "@/lib/fxPlan";
 import { cn, formatINR, formatNumber, formatUSD } from "@/lib/utils";
@@ -106,6 +109,7 @@ export function CashFxPlanner() {
   const [draftReady, setDraftReady] = useState(false);
   const [activeTab, setActiveTab] = useState("setup");
   const result = buildFxPlan(input);
+  const usdDestinationCount = result.legs.filter((leg) => leg.usd_amount > 0).length;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -237,7 +241,7 @@ export function CashFxPlanner() {
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryMetric label="Physical USD" value={formatUSD(input.physical_usd_cash)} detail={`${input.usd_notes_100} x $100 + ${input.usd_notes_50} x $50`} icon={Banknote} />
-        <SummaryMetric label="Allocated" value={formatUSD(result.allocated_usd)} detail={`${result.legs.length} destinations`} icon={MapPinned} />
+        <SummaryMetric label="Allocated" value={formatUSD(result.allocated_usd)} detail={`${usdDestinationCount} ${usdDestinationCount === 1 ? "destination" : "destinations"} via USD`} icon={MapPinned} />
         <SummaryMetric label="Emergency cash" value={formatUSD(Math.max(result.reserve_usd, 0))} detail={`${formatUSD(input.forex_card_usd)} forex-card backup`} icon={WalletCards} />
         <SummaryMetric label="Projected FX saving" value={formatINR(result.projected_saving_inr)} detail="versus direct India retail" icon={Landmark} accent />
       </div>
@@ -544,57 +548,122 @@ function CountryView({ input, result, setLeg, setRollover }: {
 }
 
 function CompareView({ input, result, quotes }: { input: FxPlannerInput; result: ReturnType<typeof buildFxPlan>; quotes: FxQuotesResponse | null }) {
+  const [scenarioTargets, setScenarioTargets] = useState<FxScenarioTargets>(DEFAULT_FX_SCENARIO_TARGETS);
+  const scenarios20k = buildFxScenarios(input, { ...scenarioTargets, THB: 20_000 });
+  const scenarios21k = buildFxScenarios(input, { ...scenarioTargets, THB: 21_000 });
+  const cheapest20k = Math.min(...scenarios20k.map((scenario) => scenario.total_inr));
+  const cheapest21k = Math.min(...scenarios21k.map((scenario) => scenario.total_inr));
+
   return (
-    <div className="grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
+    <div className="space-y-4">
       <section className="surface overflow-hidden">
-        <div className="border-b border-[var(--border)] px-5 py-4"><SectionHeading title="USD route versus direct India purchase" subtitle="Positive saving means destination exchange is cheaper at the entered rates." /></div>
+        <div className="grid gap-4 border-b border-[var(--border)] px-5 py-4 lg:grid-cols-[1fr_auto] lg:items-end">
+          <SectionHeading title="Conversion scenarios" subtitle="Compare India purchase and destination USD routes against the same cash targets." />
+          <div className="grid grid-cols-2 gap-3 sm:w-[360px]">
+            <NumberField label="Vietnam target (VND)" value={scenarioTargets.VND} onChange={(value) => setScenarioTargets((current) => ({ ...current, VND: value }))} step={100_000} />
+            <NumberField label="Malaysia target (MYR)" value={scenarioTargets.MYR} onChange={(value) => setScenarioTargets((current) => ({ ...current, MYR: value }))} step={50} />
+          </div>
+        </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
+          <table className="w-full min-w-[920px] text-left text-xs">
             <thead className="bg-[var(--surface-2)] text-[10px] uppercase tracking-[0.12em] text-[var(--fg-muted)]">
-              <tr><th className="px-5 py-3">Destination</th><th className="px-4 py-3">Cash rate</th><th className="px-4 py-3">Break-even</th><th className="px-4 py-3">Local received</th><th className="px-4 py-3">Projected saving</th></tr>
+              <tr>
+                <th className="px-5 py-3">Scenario</th>
+                <th className="px-4 py-3">Conversion route</th>
+                <th className="px-4 py-3">20,000 THB</th>
+                <th className="px-4 py-3">21,000 THB</th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
-              {result.legs.map((leg) => (
-                <tr key={leg.currency}>
-                  <td className="px-5 py-4 font-semibold">{leg.destination}</td>
-                  <td className="px-4 py-4">{formatNumber(leg.rate_per_usd, leg.currency === "VND" ? 0 : 4)} {leg.currency}</td>
-                  <td className="px-4 py-4 text-[var(--fg-muted)]">{formatNumber(leg.break_even_rate, leg.currency === "VND" ? 0 : 4)} {leg.currency}</td>
-                  <td className="px-4 py-4">{formatLocal(leg.local_from_usd, leg.currency)}</td>
-                  <td className={cn("px-4 py-4 font-semibold", leg.projected_saving_inr >= 0 ? "text-emerald-300" : "text-rose-300")}>{formatINR(leg.projected_saving_inr)}</td>
-                </tr>
-              ))}
+              {scenarios20k.map((scenario20k, index) => {
+                const scenario21k = scenarios21k[index];
+                const recommended = scenario20k.id === "vietnam";
+                return (
+                  <tr key={scenario20k.id} className={recommended ? "bg-emerald-500/[0.04]" : undefined}>
+                    <td className="px-5 py-4 align-top">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{scenario20k.label}</span>
+                        {recommended && <Badge variant="success">Balanced</Badge>}
+                      </div>
+                    </td>
+                    <td className="max-w-[300px] px-4 py-4 align-top text-[var(--fg-muted)]">{scenario20k.route}</td>
+                    <ScenarioCost scenario={scenario20k} lowest={scenario20k.total_inr === cheapest20k} />
+                    <ScenarioCost scenario={scenario21k} lowest={scenario21k.total_inr === cheapest21k} />
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+        <p className="border-t border-[var(--border)] px-5 py-3 text-[10px] leading-5 text-[var(--fg-muted)]">
+          Destination routes retain starter cash of 500,000 VND, 100 MYR, and 2,000 THB. INR totals use exact USD consumed; pack values round USD up to the next $50 note.
+        </p>
       </section>
 
-      <div className="space-y-4">
-        <section className="surface p-5">
-          <SectionHeading title="Rate quality" subtitle="Destination cash versus market reference." />
-          <div className="mt-4 space-y-3">
-            {result.legs.map((leg) => {
-              const market = quotes ? midMarketQuote(quotes.quotes, "USD", leg.currency) : undefined;
-              const spread = market ? (1 - leg.rate_per_usd / market.rate) * 100 : null;
-              return (
-                <div key={leg.currency} className="flex items-center justify-between border-b border-[var(--border)] pb-3 last:border-0 last:pb-0">
-                  <div><p className="text-sm font-medium">USD/{leg.currency}</p><p className="text-[10px] text-[var(--fg-muted)]">{market ? `Market ${formatNumber(market.rate, leg.currency === "VND" ? 0 : 4)}` : "Reference unavailable"}</p></div>
-                  {spread === null ? <Badge variant="secondary">Manual</Badge> : <Badge variant={spread <= 1 ? "success" : spread <= 2 ? "warning" : "destructive"}>{spread.toFixed(2)}% spread</Badge>}
-                </div>
-              );
-            })}
+      <div className="grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
+        <section className="surface overflow-hidden">
+          <div className="border-b border-[var(--border)] px-5 py-4"><SectionHeading title="USD route versus direct India purchase" subtitle="Positive saving means destination exchange is cheaper at the entered rates." /></div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="bg-[var(--surface-2)] text-[10px] uppercase tracking-[0.12em] text-[var(--fg-muted)]">
+                <tr><th className="px-5 py-3">Destination</th><th className="px-4 py-3">Cash rate</th><th className="px-4 py-3">Break-even</th><th className="px-4 py-3">Local received</th><th className="px-4 py-3">Projected saving</th></tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {result.legs.map((leg) => (
+                  <tr key={leg.currency}>
+                    <td className="px-5 py-4 font-semibold">{leg.destination}</td>
+                    <td className="px-4 py-4">{formatNumber(leg.rate_per_usd, leg.currency === "VND" ? 0 : 4)} {leg.currency}</td>
+                    <td className="px-4 py-4 text-[var(--fg-muted)]">{formatNumber(leg.break_even_rate, leg.currency === "VND" ? 0 : 4)} {leg.currency}</td>
+                    <td className="px-4 py-4">{formatLocal(leg.local_from_usd, leg.currency)}</td>
+                    <td className={cn("px-4 py-4 font-semibold", leg.projected_saving_inr >= 0 ? "text-emerald-300" : "text-rose-300")}>{formatINR(leg.projected_saving_inr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
-        <section className="surface p-5">
-          <SectionHeading title="Acquisition summary" subtitle="Cash carried before destination conversion." />
-          <div className="mt-4 space-y-2 text-xs">
-            <SummaryRow label="Physical USD cost" value={formatINR(input.physical_usd_cash * (input.india_rates.USD ?? 0))} />
-            <SummaryRow label="Initial local cash cost" value={formatINR(input.legs.reduce((sum, leg) => sum + leg.arrival_cash * (input.india_rates[leg.currency] ?? 0), 0))} />
-            <SummaryRow label="Projected conversion saving" value={formatINR(result.projected_saving_inr)} accent />
-            <SummaryRow label="Forex-card backup" value={formatUSD(input.forex_card_usd)} />
-          </div>
-        </section>
+
+        <div className="space-y-4">
+          <section className="surface p-5">
+            <SectionHeading title="Rate quality" subtitle="Destination cash versus market reference." />
+            <div className="mt-4 space-y-3">
+              {result.legs.map((leg) => {
+                const market = quotes ? midMarketQuote(quotes.quotes, "USD", leg.currency) : undefined;
+                const spread = market ? (1 - leg.rate_per_usd / market.rate) * 100 : null;
+                return (
+                  <div key={leg.currency} className="flex items-center justify-between border-b border-[var(--border)] pb-3 last:border-0 last:pb-0">
+                    <div><p className="text-sm font-medium">USD/{leg.currency}</p><p className="text-[10px] text-[var(--fg-muted)]">{market ? `Market ${formatNumber(market.rate, leg.currency === "VND" ? 0 : 4)}` : "Reference unavailable"}</p></div>
+                    {spread === null ? <Badge variant="secondary">Manual</Badge> : <Badge variant={spread <= 1 ? "success" : spread <= 2 ? "warning" : "destructive"}>{spread.toFixed(2)}% spread</Badge>}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+          <section className="surface p-5">
+            <SectionHeading title="Acquisition summary" subtitle="Cash carried before destination conversion." />
+            <div className="mt-4 space-y-2 text-xs">
+              <SummaryRow label="Physical USD cost" value={formatINR(input.physical_usd_cash * (input.india_rates.USD ?? 0))} />
+              <SummaryRow label="Initial local cash cost" value={formatINR(input.legs.reduce((sum, leg) => sum + leg.arrival_cash * (input.india_rates[leg.currency] ?? 0), 0))} />
+              <SummaryRow label="Projected conversion saving" value={formatINR(result.projected_saving_inr)} accent />
+              <SummaryRow label="Forex-card backup" value={formatUSD(input.forex_card_usd)} />
+            </div>
+          </section>
+        </div>
       </div>
     </div>
+  );
+}
+
+function ScenarioCost({ scenario, lowest }: { scenario: ReturnType<typeof buildFxScenarios>[number]; lowest: boolean }) {
+  return (
+    <td className="px-4 py-4 align-top">
+      <div className="flex items-center gap-2">
+        <span className="font-semibold">{formatINR(scenario.total_inr)}</span>
+        {lowest && <Badge variant="success">Lowest</Badge>}
+      </div>
+      <p className={cn("mt-1 text-[10px]", scenario.savings_vs_india > 0 ? "text-emerald-300" : "text-[var(--fg-dim)]")}>{scenario.savings_vs_india > 0 ? `Save ${formatINR(scenario.savings_vs_india)}` : "India baseline"}</p>
+      <p className="mt-1 text-[10px] text-[var(--fg-muted)]">{scenario.usd_required > 0 ? `${formatUSD(scenario.usd_required)} needed · pack ${formatUSD(scenario.usd_to_pack)}` : "No USD required"}</p>
+    </td>
   );
 }
 

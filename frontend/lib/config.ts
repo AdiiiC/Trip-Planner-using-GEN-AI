@@ -62,7 +62,7 @@ export const STORAGE_KEYS = {
   authToken: "wayfare:auth:token",
   budgetPlans: "wayfare:budget:plans:v1",
   userRates: "wayfare:budget:userRates:v1",
-  cashPlan: "wayfare:cash-plan:v1",
+  cashPlan: "wayfare:cash-plan:v2",
   tripHistory: "tripmind_history",
   recentCities: "tripmind_recent_cities",
   cookieConsent: "cookie_consent",

@@ -78,11 +78,50 @@ export interface FxPlanResult {
   warnings: string[];
 }
 
+export interface FxScenarioTargets {
+  VND: number;
+  MYR: number;
+  THB: number;
+}
+
+export interface FxScenarioResult {
+  id: string;
+  label: string;
+  route: string;
+  destination_currencies: FxPlanLegInput["currency"][];
+  total_inr: number;
+  savings_vs_india: number;
+  usd_required: number;
+  usd_to_pack: number;
+}
+
+export const DEFAULT_FX_SCENARIO_TARGETS: FxScenarioTargets = {
+  VND: 6_969_000,
+  MYR: 700,
+  THB: 20_000,
+};
+
+const FX_SCENARIO_STARTER_CASH: FxScenarioTargets = {
+  VND: 500_000,
+  MYR: 100,
+  THB: 2_000,
+};
+
+const FX_SCENARIO_CURRENCIES: FxPlanLegInput["currency"][] = ["VND", "MYR", "THB"];
+
+const FX_SCENARIO_OPTIONS: Array<Pick<FxScenarioResult, "id" | "label" | "route" | "destination_currencies">> = [
+  { id: "india", label: "Case 1", route: "Buy VND, MYR, and THB in India", destination_currencies: [] },
+  { id: "vietnam", label: "Case 2", route: "USD to VND; buy MYR and THB in India", destination_currencies: ["VND"] },
+  { id: "vietnam-malaysia", label: "Case 3", route: "USD to VND and MYR; buy THB in India", destination_currencies: ["VND", "MYR"] },
+  { id: "vietnam-thailand", label: "Case 4", route: "USD to VND and THB; buy MYR in India", destination_currencies: ["VND", "THB"] },
+  { id: "destination", label: "Case 5", route: "Use USD at all three destinations", destination_currencies: ["VND", "MYR", "THB"] },
+];
+
 export const DEFAULT_FX_PLAN: FxPlannerInput = {
-  physical_usd_cash: 950,
+  physical_usd_cash: 250,
   forex_card_usd: 0,
-  usd_notes_100: 7,
-  usd_notes_50: 5,
+  usd_notes_100: 2,
+  usd_notes_50: 1,
   india_rates: {
     INR: 1,
     USD: 96.48,
@@ -92,8 +131,8 @@ export const DEFAULT_FX_PLAN: FxPlannerInput = {
   },
   legs: [
     { destination: "Vietnam", currency: "VND", usd_amount: 250, arrival_cash: 500_000, expenses: 0, rate_per_usd: 25_876 },
-    { destination: "Malaysia", currency: "MYR", usd_amount: 150, arrival_cash: 100, expenses: 0, rate_per_usd: 4.03 },
-    { destination: "Thailand", currency: "THB", usd_amount: 550, arrival_cash: 2_000, expenses: 0, rate_per_usd: 32.93 },
+    { destination: "Malaysia", currency: "MYR", usd_amount: 0, arrival_cash: 700, expenses: 0, rate_per_usd: 4.03 },
+    { destination: "Thailand", currency: "THB", usd_amount: 0, arrival_cash: 20_000, expenses: 0, rate_per_usd: 32.93 },
   ],
   myr_rollover: {
     enabled: false,
@@ -202,6 +241,45 @@ export function buildFxPlan(input: FxPlannerInput): FxPlanResult {
     rollover_thb: rolloverThb,
     warnings,
   };
+}
+
+export function buildFxScenarios(input: FxPlannerInput, targets: FxScenarioTargets): FxScenarioResult[] {
+  const usdRate = positive(input.india_rates.USD);
+  const legs = new Map(input.legs.map((leg) => [leg.currency, leg]));
+
+  const scenarios = FX_SCENARIO_OPTIONS.map((scenario) => {
+    let totalInr = 0;
+    let usdRequired = 0;
+
+    for (const currency of FX_SCENARIO_CURRENCIES) {
+      const target = positive(targets[currency]);
+      const indiaRate = positive(input.india_rates[currency]);
+      if (!scenario.destination_currencies.includes(currency)) {
+        totalInr += target * indiaRate;
+        continue;
+      }
+
+      const starterCash = Math.min(target, FX_SCENARIO_STARTER_CASH[currency]);
+      const destinationRate = positive(legs.get(currency)?.rate_per_usd ?? 0);
+      const required = destinationRate > 0 ? (target - starterCash) / destinationRate : 0;
+      usdRequired += required;
+      totalInr += starterCash * indiaRate + required * usdRate;
+    }
+
+    return {
+      ...scenario,
+      total_inr: totalInr,
+      savings_vs_india: 0,
+      usd_required: usdRequired,
+      usd_to_pack: Math.ceil(usdRequired / 50) * 50,
+    };
+  });
+
+  const allIndiaCost = scenarios[0]?.total_inr ?? 0;
+  return scenarios.map((scenario) => ({
+    ...scenario,
+    savings_vs_india: allIndiaCost - scenario.total_inr,
+  }));
 }
 
 export function quoteForBand(
