@@ -43,6 +43,21 @@ def test_parse_johor_filters_non_johor_branches():
     assert all(quote.rate == 4.03 for quote in quotes)
 
 
+def test_parse_johor_ignores_previous_day_quotes():
+        markup = """
+            <div>TODAY</div>
+            <div>Merchantrade Asia Sdn. Bhd. (Paradigm Mall Johor) Johor
+            You have: USD 1 Rate: 0.2528 You will get approximately MYR 3.95</div>
+            <div>Previous Days</div>
+            <div>Max Money (CIQ) Johor You have: USD 1 Rate: 0.2481
+            You will get approximately MYR 4.03</div>
+        """
+        quotes = parse_malaysia_johor(markup)
+        assert [(quote.provider, quote.rate) for quote in quotes] == [
+                ("Merchantrade Asia Sdn. Bhd. (Paradigm Mall Johor)", 3.95),
+        ]
+
+
 def test_parse_phuket_rates_by_note_size():
     markup = """
       <div>Last Updated: 11-09-2026 12:56</div>
@@ -62,12 +77,18 @@ def test_parse_phuket_embedded_records_accept_variable_decimal_places():
             <div>Last Updated: 11-09-2026 12:56</div>
             <script>const __ALL_EXCHANGE_RATES = JSON.parse(`{
                 "USD-1":{"currency":"USD","denomination":"50-100","buying_rate":"32.9"},
-                "MYR-1":{"currency":"MYR","denomination":"50-100","buying_rate":"8.05"}
+                "MYR-1":{"currency":"MYR","denomination":"50-100","buying_rate":"8.05"},
+                "GBP-1":{"currency":"GBP","denomination":"5-20","buying_rate":"44.4"},
+                "EUR-1":{"currency":"EUR","denomination":"100-500","buying_rate":"38.1"},
+                "AUD-1":{"currency":"AUD","denomination":"5-100","buying_rate":"23.4"}
             }`);</script>
         '''
         quotes = parse_thailand_phuket(markup)
         assert next(q for q in quotes if q.base_currency == "USD").rate == 32.9
         assert next(q for q in quotes if q.base_currency == "MYR").rate == 8.05
+        assert next(q for q in quotes if q.base_currency == "GBP").rate == 44.4
+        assert next(q for q in quotes if q.base_currency == "EUR").rate == 38.1
+        assert next(q for q in quotes if q.base_currency == "AUD").rate == 23.4
 
 
 def test_planning_quote_prefers_best_destination_rate_and_large_myr_notes():

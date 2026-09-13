@@ -156,6 +156,7 @@ def parse_vietnam_bank(markup: str, observed_at: str | None = None) -> FxQuote:
 
 def parse_malaysia_johor(markup: str, observed_at: str | None = None) -> list[FxQuote]:
     text = _visible_text(markup)
+    current_rates = re.split(r"Previous\s+Days", text, maxsplit=1, flags=re.IGNORECASE)[0]
     pattern = re.compile(
         r"(?P<provider>(?:Max\s+Money|Merchantrade\s+Asia\s+Sdn\.?\s+Bhd\.?)\s*\([^)]+\))"
         r"\s+(?P<area>Johor|[A-Za-z ]+?)\s+You\s+have:\s*USD\s*1\b.*?"
@@ -163,7 +164,7 @@ def parse_malaysia_johor(markup: str, observed_at: str | None = None) -> list[Fx
         re.IGNORECASE,
     )
     quotes: list[FxQuote] = []
-    for match in pattern.finditer(text):
+    for match in pattern.finditer(current_rates):
         provider = re.sub(r"\s+", " ", match.group("provider")).strip()
         if not any(token in provider.lower() for token in ("ciq", "kulai", "gelang patah", "johor", "senai")):
             continue
@@ -263,6 +264,27 @@ def parse_thailand_phuket(markup: str) -> list[FxQuote]:
                 source_url=_THAILAND_PHUKET_URL,
                 confidence="official",
                 note="Rate depends on MYR banknote denomination.",
+            ))
+
+    for currency, denomination, denominations in (
+        ("GBP", "5-20", ["5", "10", "20"]),
+        ("EUR", "100-500", ["100", "200", "500"]),
+        ("AUD", "5-100", ["5", "10", "20", "50", "100"]),
+    ):
+        rate = buying_rate(currency, denomination)
+        if rate is not None:
+            quotes.append(FxQuote(
+                base_currency=currency,
+                quote_currency="THB",
+                rate=rate,
+                quote_kind="destination_cash",
+                provider="Mamy Exchange",
+                location="Phuket",
+                denominations=denominations,
+                observed_at=observed_at,
+                source_url=_THAILAND_PHUKET_URL,
+                confidence="official",
+                note="Cash buying rate matched to the carried banknote denomination.",
             ))
     return quotes
 

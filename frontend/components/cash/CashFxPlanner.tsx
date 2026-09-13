@@ -7,6 +7,7 @@ import {
   Banknote,
   CheckCircle2,
   CircleDollarSign,
+  CreditCard,
   ExternalLink,
   Landmark,
   Loader2,
@@ -19,7 +20,10 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { STORAGE_KEYS } from "@/lib/config";
 import {
+  buildCardComparisons,
   buildFxPlan,
+    type ForeignCashNoteInput,
+    type FxCardOfferInput,
   buildFxScenarios,
   DEFAULT_FX_PLAN,
   DEFAULT_FX_SCENARIO_TARGETS,
@@ -49,7 +53,14 @@ function loadDraft(): FxPlannerInput | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<FxPlannerInput>;
     if (!Array.isArray(parsed.legs) || parsed.legs.length !== 3) return null;
-    return { ...cloneDefault(), ...parsed } as FxPlannerInput;
+    const defaults = cloneDefault();
+    return {
+      ...defaults,
+      ...parsed,
+      legs: defaults.legs.map((leg, index) => ({ ...leg, ...parsed.legs?.[index] })),
+      foreign_notes: defaults.foreign_notes.map((note, index) => ({ ...note, ...parsed.foreign_notes?.[index] })),
+      card_offers: defaults.card_offers.map((offer, index) => ({ ...offer, ...parsed.card_offers?.[index] })),
+    };
   } catch {
     return null;
   }
@@ -155,7 +166,7 @@ export function CashFxPlanner() {
     }
   };
 
-  const setTopLevel = (key: keyof Pick<FxPlannerInput, "physical_usd_cash" | "forex_card_usd" | "usd_notes_100" | "usd_notes_50">, value: number) => {
+  const setTopLevel = (key: keyof Pick<FxPlannerInput, "physical_usd_cash" | "forex_card_usd" | "forex_card_thb" | "card_comparison_usd" | "card_withdrawal_myr" | "card_myr_per_usd" | "malaysia_atm_fee_myr" | "usd_notes_100" | "usd_notes_50">, value: number) => {
     setInput((current) => ({ ...current, [key]: value }));
   };
 
@@ -180,6 +191,20 @@ export function CashFxPlanner() {
     }));
   };
 
+  const setForeignNote = (index: number, patch: Partial<ForeignCashNoteInput>) => {
+    setInput((current) => ({
+      ...current,
+      foreign_notes: current.foreign_notes.map((note, noteIndex) => noteIndex === index ? { ...note, ...patch } : note),
+    }));
+  };
+
+  const setCardOffer = (index: number, patch: Partial<FxCardOfferInput>) => {
+    setInput((current) => ({
+      ...current,
+      card_offers: current.card_offers.map((offer, offerIndex) => offerIndex === index ? { ...offer, ...patch } : offer),
+    }));
+  };
+
   const applyLiveRates = () => {
     if (!quotes) return;
     setInput((current) => {
@@ -190,6 +215,10 @@ export function CashFxPlanner() {
         "THB",
         current.myr_rollover.denomination_band,
       );
+      const foreignNotes = current.foreign_notes.map((note) => {
+        const quote = quoteForBand(quotes.quotes, note.currency, "THB", String(note.denomination));
+        return quote ? { ...note, rate_to_thb: quote.rate } : note;
+      });
       return {
         ...current,
         india_rates: {
@@ -204,6 +233,7 @@ export function CashFxPlanner() {
         myr_rollover: rolloverQuote
           ? { ...current.myr_rollover, rate: rolloverQuote.rate }
           : current.myr_rollover,
+        foreign_notes: foreignNotes,
       };
     });
     toast.success("Selected cash rates applied to the plan");
@@ -242,13 +272,14 @@ export function CashFxPlanner() {
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryMetric label="Physical USD" value={formatUSD(input.physical_usd_cash)} detail={`${input.usd_notes_100} x $100 + ${input.usd_notes_50} x $50`} icon={Banknote} />
         <SummaryMetric label="Allocated" value={formatUSD(result.allocated_usd)} detail={`${usdDestinationCount} ${usdDestinationCount === 1 ? "destination" : "destinations"} via USD`} icon={MapPinned} />
-        <SummaryMetric label="Emergency cash" value={formatUSD(Math.max(result.reserve_usd, 0))} detail={`${formatUSD(input.forex_card_usd)} forex-card backup`} icon={WalletCards} />
-        <SummaryMetric label="Projected FX saving" value={formatINR(result.projected_saving_inr)} detail="versus direct India retail" icon={Landmark} accent />
+        <SummaryMetric label="Card wallets" value={`${formatNumber(input.forex_card_thb, 0)} THB`} detail={`${formatUSD(input.forex_card_usd)} USD · ${formatINR(result.card_cost_inr)} loaded`} icon={CreditCard} />
+        <SummaryMetric label="Patong conversion" value={`${formatNumber(result.foreign_note_thb, 0)} THB`} detail="GBP, EUR and AUD notes" icon={WalletCards} accent />
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="setup"><Banknote /> Cash setup</TabsTrigger>
+          <TabsTrigger value="cards"><CreditCard /> Cards &amp; other cash</TabsTrigger>
           <TabsTrigger value="rates"><RefreshCw /> Live rates</TabsTrigger>
           <TabsTrigger value="countries"><MapPinned /> Country plan</TabsTrigger>
           <TabsTrigger value="compare"><Landmark /> Compare</TabsTrigger>
@@ -267,6 +298,17 @@ export function CashFxPlanner() {
 
         <TabsContent value="rates">
           <RatesView data={quotes} loading={loading} onApply={applyLiveRates} />
+        </TabsContent>
+
+        <TabsContent value="cards">
+          <CardAssetsView
+            input={input}
+            result={result}
+            setTopLevel={setTopLevel}
+            setForeignNote={setForeignNote}
+            setCardOffer={setCardOffer}
+            setSelectedCard={(selected_card) => setInput((current) => ({ ...current, selected_card }))}
+          />
         </TabsContent>
 
         <TabsContent value="countries">
@@ -314,7 +356,6 @@ function SetupView({ input, setTopLevel, setIndiaRate, setLeg, setRollover, note
         <SectionHeading title="Money carried" subtitle="Physical cash and card backup are separate instruments." />
         <div className="mt-5 grid grid-cols-2 gap-3">
           <NumberField label="Physical USD" value={input.physical_usd_cash} onChange={(value) => setTopLevel("physical_usd_cash", value)} prefix="$" />
-          <NumberField label="Forex card backup" value={input.forex_card_usd} onChange={(value) => setTopLevel("forex_card_usd", value)} prefix="$" />
           <NumberField label="$100 notes" value={input.usd_notes_100} onChange={(value) => setTopLevel("usd_notes_100", value)} />
           <NumberField label="$50 notes" value={input.usd_notes_50} onChange={(value) => setTopLevel("usd_notes_50", value)} />
         </div>
@@ -353,9 +394,10 @@ function SetupView({ input, setTopLevel, setIndiaRate, setLeg, setRollover, note
                 <p className="text-sm font-semibold">{leg.destination}</p>
                 <Badge variant="secondary" className="ml-auto">{leg.currency}</Badge>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
                 <NumberField label="USD exchange" value={leg.usd_amount} onChange={(value) => setLeg(index, { usd_amount: value })} prefix="$" />
-                <NumberField label={`Initial ${leg.currency}`} value={leg.arrival_cash} onChange={(value) => setLeg(index, { arrival_cash: value })} />
+                <NumberField label={`${leg.currency} bought in India`} value={leg.arrival_cash} onChange={(value) => setLeg(index, { arrival_cash: value })} />
+                <NumberField label={`${leg.currency} already owned`} value={leg.existing_cash} onChange={(value) => setLeg(index, { existing_cash: value })} />
                 <NumberField label={`Planned ${leg.currency} spend`} value={leg.expenses} onChange={(value) => setLeg(index, { expenses: value })} />
                 <NumberField label={`${leg.currency} per $1`} value={leg.rate_per_usd} onChange={(value) => setLeg(index, { rate_per_usd: value })} step={leg.currency === "VND" ? 1 : 0.01} />
               </div>
@@ -392,6 +434,110 @@ function SetupView({ input, setTopLevel, setIndiaRate, setLeg, setRollover, note
               <NumberField label="THB per MYR" value={input.myr_rollover.rate} onChange={(value) => setRollover({ rate: value })} step={0.01} />
             </div>
           )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function CardAssetsView({ input, result, setTopLevel, setForeignNote, setCardOffer, setSelectedCard }: {
+  input: FxPlannerInput;
+  result: ReturnType<typeof buildFxPlan>;
+  setTopLevel: (key: keyof Pick<FxPlannerInput, "physical_usd_cash" | "forex_card_usd" | "forex_card_thb" | "card_comparison_usd" | "card_withdrawal_myr" | "card_myr_per_usd" | "malaysia_atm_fee_myr" | "usd_notes_100" | "usd_notes_50">, value: number) => void;
+  setForeignNote: (index: number, patch: Partial<ForeignCashNoteInput>) => void;
+  setCardOffer: (index: number, patch: Partial<FxCardOfferInput>) => void;
+  setSelectedCard: (provider: FxCardOfferInput["id"]) => void;
+}) {
+  const comparisons = buildCardComparisons(input);
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="surface p-5">
+          <SectionHeading title="Forex card wallets" subtitle="Keep USD and THB balances separate on the selected card." />
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1 text-xs text-[var(--fg-muted)]">
+              <span>Selected card</span>
+              <select className="input-dark h-9" value={input.selected_card} onChange={(event) => setSelectedCard(event.target.value as FxCardOfferInput["id"])}>
+                {input.card_offers.map((offer) => <option key={offer.id} value={offer.id}>{offer.label}</option>)}
+              </select>
+            </label>
+            <NumberField label="USD wallet" value={input.forex_card_usd} onChange={(value) => setTopLevel("forex_card_usd", value)} prefix="$" />
+            <NumberField label="THB wallet" value={input.forex_card_thb} onChange={(value) => setTopLevel("forex_card_thb", value)} step={500} />
+            <NumberField label="USD amount to compare" value={input.card_comparison_usd} onChange={(value) => setTopLevel("card_comparison_usd", value)} prefix="$" step={50} />
+          </div>
+          <div className="mt-4 rounded-md border border-emerald-500/25 bg-emerald-500/8 p-3">
+            <p className="text-[10px] uppercase tracking-wide text-emerald-300">Selected card load estimate</p>
+            <p className="mt-1 text-xl font-semibold text-emerald-200">{formatINR(result.card_cost_inr)}</p>
+            <p className="mt-1 text-[10px] text-[var(--fg-muted)]">Includes issuance and estimated conversion tax; same-day bank quote controls.</p>
+          </div>
+        </section>
+
+        <section className="surface p-5">
+          <SectionHeading title="Patong note conversion" subtitle="Physical notes converted to THB at denomination-matched buying rates." />
+          <div className="mt-4 space-y-3">
+            {input.foreign_notes.map((note, index) => (
+              <div key={`${note.currency}-${note.denomination}`} className="grid grid-cols-[1fr_0.8fr_1fr] items-end gap-2">
+                <div className="text-xs"><p className="text-[var(--fg-muted)]">Banknote</p><p className="mt-2 font-semibold">{note.quantity} × {note.denomination} {note.currency}</p></div>
+                <NumberField label="Quantity" value={note.quantity} onChange={(value) => setForeignNote(index, { quantity: value })} />
+                <NumberField label="THB per unit" value={note.rate_to_thb} onChange={(value) => setForeignNote(index, { rate_to_thb: value })} step={0.01} />
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-4 text-sm">
+            <span className="text-[var(--fg-muted)]">Expected proceeds</span>
+            <strong className="text-emerald-300">{formatLocal(result.foreign_note_thb, "THB")}</strong>
+          </div>
+        </section>
+      </div>
+
+      <section className="surface overflow-hidden">
+        <div className="border-b border-[var(--border)] px-5 py-4"><SectionHeading title="Card versus physical USD" subtitle="Compare $450 on the card with $450 cash while keeping the THB wallet unchanged." /></div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1080px] text-left text-xs">
+            <thead className="bg-[var(--surface-2)] text-[10px] uppercase tracking-[0.12em] text-[var(--fg-muted)]">
+              <tr><th className="px-5 py-3">Card</th><th className="px-4 py-3">Quote &amp; fees</th><th className="px-4 py-3">$ on card + THB</th><th className="px-4 py-3">After VND/MYR markup</th><th className="px-4 py-3">$ cash + THB card</th><th className="px-4 py-3">Cash-route saving</th></tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {comparisons.map((offer, index) => (
+                <tr key={offer.id} className={offer.id === input.selected_card ? "bg-emerald-500/[0.04]" : undefined}>
+                  <td className="px-5 py-4"><div className="font-semibold">{offer.label}</div><Badge variant={offer.id === input.selected_card ? "success" : "secondary"}>{offer.id === input.selected_card ? "Selected" : "Alternative"}</Badge></td>
+                  <td className="min-w-[360px] px-4 py-4">
+                    <div className="grid grid-cols-3 gap-2">
+                      <NumberField label="USD INR" value={offer.usd_load_rate} onChange={(value) => setCardOffer(index, { usd_load_rate: value })} step={0.01} />
+                      <NumberField label="THB INR" value={offer.thb_load_rate} onChange={(value) => setCardOffer(index, { thb_load_rate: value })} step={0.01} />
+                      <NumberField label="Issue INR" value={offer.issuance_fee_inr} onChange={(value) => setCardOffer(index, { issuance_fee_inr: value })} />
+                      <NumberField label="Markup %" value={offer.cross_currency_markup_percent} onChange={(value) => setCardOffer(index, { cross_currency_markup_percent: value })} step={0.1} />
+                      <NumberField label="ATM fee USD" value={offer.atm_fee_usd} onChange={(value) => setCardOffer(index, { atm_fee_usd: value })} step={0.25} />
+                    </div>
+                  </td>
+                  <td className="px-4 py-4 font-semibold">{formatINR(offer.card_route_inr)}</td>
+                  <td className="px-4 py-4"><p className="font-semibold">{formatINR(offer.card_route_effective_inr)}</p><p className="text-[10px] text-[var(--fg-muted)]">{offer.cross_currency_markup_percent}% adds {formatINR(offer.card_route_markup_inr)}</p></td>
+                  <td className="px-4 py-4 font-semibold text-emerald-300">{formatINR(offer.cash_route_inr)}</td>
+                  <td className="px-4 py-4 font-semibold text-emerald-300">{formatINR(offer.cash_route_saving_inr)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="surface overflow-hidden">
+        <div className="grid gap-4 border-b border-[var(--border)] px-5 py-4 lg:grid-cols-[1fr_auto] lg:items-end">
+          <SectionHeading title="Malaysia ATM fallback" subtitle="Estimate an MYR withdrawal from a USD wallet; use this for emergencies, not the primary plan." />
+          <div className="grid grid-cols-3 gap-2 lg:w-[480px]">
+            <NumberField label="MYR withdrawn" value={input.card_withdrawal_myr} onChange={(value) => setTopLevel("card_withdrawal_myr", value)} step={100} />
+            <NumberField label="MYR per USD" value={input.card_myr_per_usd} onChange={(value) => setTopLevel("card_myr_per_usd", value)} step={0.01} />
+            <NumberField label="Local ATM fee" value={input.malaysia_atm_fee_myr} onChange={(value) => setTopLevel("malaysia_atm_fee_myr", value)} step={1} />
+          </div>
+        </div>
+        <div className="grid gap-3 p-5 sm:grid-cols-2">
+          {comparisons.map((offer) => (
+            <div key={offer.id} className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4">
+              <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold">{offer.label}</p><Badge variant={offer.id === input.selected_card ? "success" : "secondary"}>{offer.id === input.selected_card ? "Selected" : "Alternative"}</Badge></div>
+              <p className="mt-3 text-xl font-semibold">{formatINR(offer.myr_withdrawal_inr)}</p>
+              <p className="mt-1 text-[11px] text-[var(--fg-muted)]">Effective {formatINR(offer.myr_withdrawal_effective_rate)} per MYR, including issuance, load tax, markup, issuer fee and entered local ATM fee.</p>
+            </div>
+          ))}
         </div>
       </section>
     </div>
@@ -491,12 +637,18 @@ function CountryView({ input, result, setLeg, setRollover }: {
                 <span className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10 text-[10px] font-semibold text-emerald-300">{index + 1}</span>
                 <p className="font-semibold">{leg.destination}</p>
                 <Badge variant={leg.final_balance >= 0 ? "success" : "destructive"}>{leg.currency}</Badge>
-                <span className="ml-auto text-[11px] text-[var(--fg-muted)]">Use {leg.usd_notes_100} x $100{leg.usd_notes_50 ? ` + ${leg.usd_notes_50} x $50` : ""}</span>
+                <span className="ml-auto text-[11px] text-[var(--fg-muted)]">
+                  {leg.usd_amount > 0
+                    ? `Use ${leg.usd_notes_100} x $100${leg.usd_notes_50 ? ` + ${leg.usd_notes_50} x $50` : ""}`
+                    : "No physical USD exchange"}
+                </span>
               </div>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-                <LedgerMetric label="Arrive with" value={formatLocal(leg.arrival_cash, leg.currency)} />
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <LedgerMetric label="Bought in India" value={formatLocal(leg.arrival_cash, leg.currency)} />
+                <LedgerMetric label="Already owned" value={formatLocal(leg.existing_cash, leg.currency)} />
                 <LedgerMetric label="Exchange" value={`${formatUSD(leg.usd_amount)} → ${formatLocal(leg.local_from_usd, leg.currency)}`} />
-                <LedgerMetric label="Total local" value={formatLocal(leg.local_total, leg.currency)} />
+                <LedgerMetric label="Other sources" value={formatLocal(leg.foreign_note_cash + leg.card_wallet, leg.currency)} />
+                <LedgerMetric label="Total capacity" value={formatLocal(leg.local_total, leg.currency)} />
                 <div>
                   <NumberField label="Planned expenses" value={leg.expenses} onChange={(value) => setLeg(index, { expenses: value })} />
                 </div>
@@ -577,7 +729,7 @@ function CompareView({ input, result, quotes }: { input: FxPlannerInput; result:
             <tbody className="divide-y divide-[var(--border)]">
               {scenarios20k.map((scenario20k, index) => {
                 const scenario21k = scenarios21k[index];
-                const recommended = scenario20k.id === "vietnam";
+                const recommended = scenario20k.id === "vietnam-malaysia";
                 return (
                   <tr key={scenario20k.id} className={recommended ? "bg-emerald-500/[0.04]" : undefined}>
                     <td className="px-5 py-4 align-top">
