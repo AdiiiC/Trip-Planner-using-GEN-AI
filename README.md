@@ -4,8 +4,11 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 
 **Live →** [tripplanner-sand.vercel.app](https://tripplanner-sand.vercel.app)
 
-**Backend:** FastAPI · LangGraph · Groq Llama 3.3 70B · Exa (neural search) · Serper (Google Search)  
+**Backend:** FastAPI · LangChain · Groq Llama 3.3 70B (OpenRouter fallback) · Exa (neural search) · Serper (Google Search)  
 **Frontend:** Next.js 16 · TypeScript · Tailwind CSS v4 · Framer Motion · Radix UI
+
+> The original prototype, [`Trip Planner using GEN AI.ipynb`](<Trip Planner using GEN AI.ipynb>), used a LangGraph
+> workflow with a Gradio UI. The app described here replaces it with a FastAPI backend and a Next.js frontend.
 
 ---
 
@@ -54,12 +57,12 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 
 ## 🛠️ Tech Stack
 
-### Backend (26 agents / 30 endpoints)
+### Backend (20 agent modules / 54 endpoints)
 
 | Library | Purpose |
 |---------|---------|
 | FastAPI 0.115 | REST API + SSE streaming |
-| LangChain + LangGraph | LLM orchestration |
+| LangChain | Prompt templates and model calls through one LLM factory |
 | Groq (Llama 3.3 70B) | LLM inference — primary |
 | OpenRouter | LLM fallback (auto-switch on Groq failure) |
 | **Exa** | Neural semantic search — sightseeing, restaurants |
@@ -72,7 +75,7 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 | wttr.in | Weather forecast (no API key needed) |
 | orientexchange.in | Live forex scraping (concurrent, 30-min cache) |
 | Pydantic v2 | Input validation with field constraints |
-| pytest + pytest-asyncio | 10+ unit + smoke tests |
+| pytest + pytest-asyncio | 154 unit and API tests |
 
 ### Frontend
 
@@ -96,13 +99,17 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 
 ---
 
-## 🔌 API Endpoints (30 total)
+## 🔌 API Endpoints (54 total)
 
 ### Core
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/health` | Health check + service status |
+| `GET` | `/healthz` | Liveness probe (no dependencies) |
+| `GET` | `/readyz` | Readiness probe (database reachable) |
+| `GET` | `/metrics` | Request rate, error rate and latency percentiles |
 | `GET` | `/api/forex` | Live forex rates (orientexchange.in → ExchangeRate-API fallback) |
+| `GET` | `/api/fx/quotes` | Cash-counter FX quotes with sources, plus Indian retail benchmarks |
 
 ### Planner
 | Method | Path | Description |
@@ -135,6 +142,38 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 | `POST` | `/api/best-time` | Month-by-month visit scores (cached) |
 | `POST` | `/api/optimize-route` | Multi-city TSP route optimiser |
 | `POST` | `/api/export/ics` | iCalendar (.ics) export |
+| `POST` | `/api/intelligence` | Trip readiness, what-if scenarios, budget risk, feasibility, booking timing and destination comparison |
+| `GET` | `/api/cities` | City autocomplete (server-side proxy keeps the API key private) |
+| `GET` | `/api/city-photo` | Hero image URL for a city |
+| `POST` | `/api/places/search` | Place search (Photon geocoder) |
+| `POST` | `/api/places/reverse` | Reverse geocoding |
+| `POST` | `/api/places/distances` | Driving distance matrix (OSRM, straight-line fallback) |
+
+### Sharing
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/share` | Create a public, read-only shared trip |
+| `GET` | `/api/share/{share_id}` | Fetch a shared trip |
+
+### Accounts
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/auth/register` | Create an account |
+| `GET` | `/api/auth/username-available` | Live username availability check |
+| `GET` / `PATCH` | `/api/auth/me` | Current user / set username |
+| `POST` | `/api/auth/login` | Log in (returns a JWT, or a 2FA challenge) |
+| `POST` | `/api/auth/login/2fa` | Complete login with a TOTP or recovery code |
+| `POST` | `/api/auth/2fa/setup` · `/enable` · `/disable` | Manage TOTP two-factor authentication |
+| `POST` | `/api/auth/password/forgot` · `/reset` · `/change` | Password reset and change |
+| `POST` | `/api/auth/email/verify` · `/verify/request` | Email verification |
+
+### Saved plans
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` / `POST` | `/api/plans` | List / create saved plans |
+| `PUT` / `DELETE` | `/api/plans/{plan_id}` | Update / delete a plan |
+| `GET` | `/api/plans/{plan_id}/versions` | Version history |
+| `POST` | `/api/plans/{plan_id}/restore/{version_id}` | Roll back to a version |
 
 Streaming endpoints use **Server-Sent Events** (`text/event-stream`).
 
@@ -150,8 +189,7 @@ TripMind/
 │   ├── config.py              # Pydantic Settings — single source of env config
 │   ├── main.py                # FastAPI app · all middleware · all routes
 │   ├── requirements.txt
-│   ├── tests/
-│   │   └── test_api.py        # 10+ pytest smoke + unit tests
+│   ├── tests/                 # 154 pytest tests across 15 files
 │   └── agents/
 │       ├── llm.py             # Centralised LLM factory + fallback chain
 │       ├── cache.py           # Redis / in-memory TTL cache
@@ -206,7 +244,7 @@ TripMind/
     │       ├── CurrencyConverter.tsx
     │       └── (shadcn primitives)
     └── lib/
-        ├── api.ts              # Typed API client (all 30 endpoints)
+        ├── api.ts              # Typed API client
         ├── hooks.ts            # React Query hooks per endpoint
         ├── motion.ts           # Shared Framer Motion variants
         ├── tripHistory.ts      # localStorage history · share link · download

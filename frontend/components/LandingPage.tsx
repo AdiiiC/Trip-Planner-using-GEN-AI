@@ -187,7 +187,7 @@ export function LandingPage() {
                 <Separator className="my-5" />
 
                 <p className="text-[11px] text-[var(--fg-dim)] leading-relaxed">
-                  Powered by <span className="text-[var(--fg-muted)]">LangGraph</span>,
+                  Powered by <span className="text-[var(--fg-muted)]">LangChain</span>,
                   <span className="text-[var(--fg-muted)]"> Groq</span>,
                   <span className="text-[var(--fg-muted)]"> Exa</span> &amp;
                   <span className="text-[var(--fg-muted)]"> Serper</span>. Nothing is
