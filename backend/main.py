@@ -29,11 +29,15 @@ from config import settings
 
 # ── Sentry error monitoring ───────────────────────────────────────────────────
 if settings.sentry_dsn:
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        send_default_pii=False,
-        traces_sample_rate=0.0,
-    )
+    # Monitoring must never be the reason the API is down.
+    try:
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
+            send_default_pii=False,
+            traces_sample_rate=0.0,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).error("sentry init failed: %s", exc)
 
 from agents.attraction_price import AttractionPriceInput, get_attraction_price
 from agents.best_time import BestTimeInput, best_time_to_visit
