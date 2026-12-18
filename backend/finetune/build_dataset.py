@@ -221,7 +221,7 @@ def build_requests(inputs: list) -> list[dict]:
     return list(pending.values())
 
 
-def make_teacher(provider: str, model: str):
+def make_teacher(provider: str, model: str, reasoning_effort: str | None = "low"):
     """A dedicated teacher client: no fallback, so every example has one known source."""
     from config import settings
 
@@ -235,6 +235,8 @@ def make_teacher(provider: str, model: str):
             max_retries=6,  # the SDK waits out per-minute 429s using retry-after
             api_key=settings.groq_api_key or None,
             reasoning_format="parsed",
+            # Measured on gpt-oss-120b: "low" cuts tokens/call ~35% (2563 -> 1666) and still passes.
+            reasoning_effort=reasoning_effort,
         )
     from langchain_openai import ChatOpenAI
 
@@ -252,6 +254,14 @@ def is_daily_limit(exc: BaseException) -> bool:
     """Per-minute 429s clear in seconds; a per-day one will not clear this run."""
     text = str(exc).lower()
     return "per day" in text or "(rpd)" in text or "(tpd)" in text
+
+
+def is_rate_limit(exc: BaseException) -> bool:
+    return type(exc).__name__ == "RateLimitError" or "429" in str(exc)
+
+
+RATE_LIMIT_PAUSE_S = 60
+RATE_LIMIT_ROUNDS = 3
 
 
 def _load_ids(path: pathlib.Path) -> set[str]:
@@ -292,19 +302,30 @@ async def _run(pending: list[dict], teacher, teacher_name: str, concurrency: int
         async with sem:
             if stop.is_set():
                 return
-            try:
-                reply = await teacher.ainvoke(msgs)
-            except Exception as exc:
-                if is_daily_limit(exc):
-                    if not stop.is_set():
-                        log.warning(
-                            "daily limit reached for %s; stopping. Re-run later to resume.", teacher_name
-                        )
-                    stop.set()
+            for attempt in range(RATE_LIMIT_ROUNDS + 1):
+                try:
+                    reply = await teacher.ainvoke(msgs)
+                    break
+                except Exception as exc:
+                    if is_daily_limit(exc):
+                        if not stop.is_set():
+                            log.warning(
+                                "daily limit reached for %s; stopping. Re-run later to resume.", teacher_name
+                            )
+                        stop.set()
+                        return
+                    # The SDK's own retries were not enough; let the minute window fully reset.
+                    if is_rate_limit(exc) and attempt < RATE_LIMIT_ROUNDS:
+                        await asyncio.sleep(RATE_LIMIT_PAUSE_S)
+                        continue
+                    counts["failed"] += 1
+                    log.warning(
+                        "teacher call failed for %s: %s: %s",
+                        example["id"],
+                        type(exc).__name__,
+                        str(exc)[:160],
+                    )
                     return
-                counts["failed"] += 1
-                log.warning("teacher call failed for %s: %s", example["id"], type(exc).__name__)
-                return
         text = reply.content if isinstance(reply.content, str) else str(reply.content)
         meta = example["meta"]
         score = score_itinerary(text, set(meta["expected_days"]), meta["currency"], meta["expects_logistics"])
@@ -359,7 +380,11 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--provider", choices=["groq", "openrouter"], default="groq")
     parser.add_argument("--teacher-model", default="openai/gpt-oss-120b")
-    parser.add_argument("--concurrency", type=int, default=2)
+    parser.add_argument(
+        "--reasoning-effort", choices=["low", "medium", "high"], default="low", help="Groq gpt-oss only"
+    )
+    # Groq's free tier allows 8,000 tokens/min (~4 calls); parallel calls only add 429 retries.
+    parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--max-calls", type=int, help="cap teacher calls this run, e.g. to fit a daily quota")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -373,13 +398,12 @@ def main() -> None:
     if args.max_calls is not None:
         pending = pending[: args.max_calls]
     teacher_name = f"{args.provider}:{args.teacher_model}"
+    if args.provider == "groq":
+        teacher_name += f"@{args.reasoning_effort}"
     log.info("%d prompts left (%d done); sending %d to %s", total, len(done), len(pending), teacher_name)
 
-    counts = asyncio.run(
-        _run(
-            pending, make_teacher(args.provider, args.teacher_model), teacher_name, args.concurrency, args.out
-        )
-    )
+    teacher = make_teacher(args.provider, args.teacher_model, args.reasoning_effort)
+    counts = asyncio.run(_run(pending, teacher, teacher_name, args.concurrency, args.out))
     log.info("this run: %s", counts)
     log.info("splits: %s", write_splits(raw_path, args.out))
 
