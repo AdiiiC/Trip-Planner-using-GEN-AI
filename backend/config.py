@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field(default="", alias="OPENROUTER_API_KEY")
     primary_model: str = Field(default="openai/gpt-oss-20b", alias="PRIMARY_MODEL")
     fallback_model: str = Field(default="meta-llama/llama-3.3-70b-instruct", alias="FALLBACK_MODEL")
+    # OpenAI-compatible endpoint (vLLM, Ollama) serving the LoRA model from backend/finetune.
+    # Used for itineraries only; Groq and OpenRouter remain the fallbacks.
+    finetuned_base_url: str = Field(default="", alias="FINETUNED_BASE_URL")
+    finetuned_model: str = Field(default="tripmind-itinerary", alias="FINETUNED_MODEL")
+    finetuned_api_key: str = Field(default="", alias="FINETUNED_API_KEY")
 
     # ── Search providers ──────────────────────────────────────────────────────
     serper_api_key: str = Field(default="", alias="SERPER_API_KEY")
@@ -78,6 +83,10 @@ class Settings(BaseSettings):
     @property
     def has_fallback(self) -> bool:
         return bool(self.openrouter_api_key)
+
+    @property
+    def has_finetuned(self) -> bool:
+        return bool(self.finetuned_base_url)
 
     @property
     def has_smtp(self) -> bool:

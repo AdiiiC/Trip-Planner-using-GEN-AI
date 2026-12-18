@@ -46,3 +46,7 @@ credentials.json
 
 # Local SQLite dev database
 *.db
+
+# Fine-tuning datasets, checkpoints and adapters
+backend/finetune/data/
+backend/finetune/runs/

@@ -4,7 +4,7 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 
 **Live →** [tripplanner-sand.vercel.app](https://tripplanner-sand.vercel.app)
 
-**Backend:** FastAPI · LangChain · Groq Llama 3.3 70B (OpenRouter fallback) · Exa (neural search) · Serper (Google Search)  
+**Backend:** FastAPI · LangChain · Groq gpt-oss-20b (OpenRouter fallback) · QLoRA-distilled itinerary model (optional, self-hosted) · Exa (neural search) · Serper (Google Search)  
 **Frontend:** Next.js 16 · TypeScript · Tailwind CSS v4 · Framer Motion · Radix UI
 
 > The original prototype, [`Trip Planner using GEN AI.ipynb`](<Trip Planner using GEN AI.ipynb>), used a LangGraph
@@ -63,8 +63,10 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 |---------|---------|
 | FastAPI 0.115 | REST API + SSE streaming |
 | LangChain | Prompt templates and model calls through one LLM factory |
-| Groq (Llama 3.3 70B) | LLM inference — primary |
-| OpenRouter | LLM fallback (auto-switch on Groq failure) |
+| Groq (`openai/gpt-oss-20b`) | LLM inference — primary (`PRIMARY_MODEL`) |
+| OpenRouter (Llama 3.3 70B) | LLM fallback (auto-switch on Groq failure) |
+| Transformers · PEFT · TRL | QLoRA fine-tuning of a small open model on distilled itineraries (`backend/finetune/`) |
+| vLLM / Ollama (optional) | Serves the fine-tuned adapter behind an OpenAI-compatible API |
 | **Exa** | Neural semantic search — sightseeing, restaurants |
 | **Serper.dev** | Google Search API — flights, hotels, visa, attraction prices |
 | pydantic-settings | Typed, validated config from env vars |
@@ -75,7 +77,7 @@ A full-stack travel intelligence platform. Plan itineraries, calculate multi-des
 | wttr.in | Weather forecast (no API key needed) |
 | orientexchange.in | Live forex scraping (concurrent, 30-min cache) |
 | Pydantic v2 | Input validation with field constraints |
-| pytest + pytest-asyncio | 154 unit and API tests |
+| pytest + pytest-asyncio | 170 unit and API tests |
 
 ### Frontend
 
@@ -189,7 +191,12 @@ TripMind/
 │   ├── config.py              # Pydantic Settings — single source of env config
 │   ├── main.py                # FastAPI app · all middleware · all routes
 │   ├── requirements.txt
-│   ├── tests/                 # 154 pytest tests across 15 files
+│   ├── tests/                 # 170 pytest tests across 16 files
+│   ├── finetune/              # Itinerary distillation: dataset → QLoRA → eval
+│   │   ├── build_dataset.py   # Teacher outputs on the served prompts, quality-filtered, split by city
+│   │   ├── quality.py         # Structural scorer shared by filtering and eval
+│   │   ├── train_lora.py      # QLoRA SFT (completion-only loss)
+│   │   └── evaluate.py        # Base vs fine-tuned vs teacher on held-out cities
 │   └── agents/
 │       ├── llm.py             # Centralised LLM factory + fallback chain
 │       ├── cache.py           # Redis / in-memory TTL cache
@@ -352,15 +359,65 @@ npm run format:check        # verify only — what CI runs
 
 ---
 
+## 🧪 Fine-tuning the itinerary model (optional)
+
+`backend/finetune/` distils the hosted teacher (Groq `gpt-oss-20b`) into a small open
+model (default `Qwen/Qwen2.5-1.5B-Instruct`) that can be self-hosted.
+
+1. **Dataset:** `build_dataset.py` samples trip requests (city, days, budget, style, diet,
+   currency) and builds prompts with `agents.planner.itinerary_requests`, the same function
+   the API calls. Training prompts therefore match the prompts served in production,
+   including the batched 2-day prompts used for trips longer than three days.
+2. **Quality filter:** each teacher output is scored by `quality.py`. It must cover every
+   requested day with no extras, price at least 80% of days, show the requested currency,
+   and place the logistics section correctly. Outputs that fail are dropped.
+3. **Split:** examples are split by destination, so the test cities never appear in training.
+4. **Training:** `train_lora.py` runs QLoRA (4-bit NF4 with LoRA on every linear layer) using
+   TRL's `SFTTrainer`. Loss is computed on the completion only, and the checkpoint with the
+   lowest validation loss is kept.
+5. **Evaluation:** `evaluate.py` scores the base model, the fine-tuned model and the teacher
+   on the held-out cities. It reports pass rate, day and cost coverage, ROUGE-L against the
+   teacher, p50/p95 latency and tokens/s.
+
+```bash
+cd backend
+python -m finetune.build_dataset --n 800                  # needs GROQ_API_KEY
+pip install -r finetune/requirements.txt                  # CUDA GPU, e.g. Colab T4/L4
+python -m finetune.train_lora --data finetune/data --out finetune/runs/qwen2.5-1.5b
+
+vllm serve Qwen/Qwen2.5-1.5B-Instruct --enable-lora --max-lora-rank 16 \
+  --lora-modules tripmind-itinerary=finetune/runs/qwen2.5-1.5b/adapter
+python -m finetune.evaluate --models Qwen/Qwen2.5-1.5B-Instruct tripmind-itinerary
+```
+
+**Serving:** set `FINETUNED_BASE_URL` (for example `http://localhost:8000/v1`) and
+`FINETUNED_MODEL=tripmind-itinerary`. Itinerary generation then tries the fine-tuned model
+first and falls back to Groq, then OpenRouter, on any error. The fine-tuned model was trained
+only on itinerary prompts, so other agents never call it.
+Generated data and checkpoints are written to `backend/finetune/{data,runs}/`, which is
+git-ignored.
+
+---
+
 ## 🌐 Hosting (Vercel + Render)
 
 | Service | What to host |
 |---------|-------------|
 | **Vercel** (free) | Frontend — auto-deploys on every push to `main` |
-| **Render** (free) | Backend — set Root Directory = `backend`, Start Command = `uvicorn main:app --host 0.0.0.0 --port $PORT` |
+| **Render** (free) | Backend — defined in [`render.yaml`](render.yaml): Root Directory `backend`, Start Command `uvicorn main:app --host 0.0.0.0 --port $PORT`, health check `/healthz` |
 
 **Vercel env vars:** `NEXT_PUBLIC_API_URL=https://your-service.onrender.com`  
-**Render env vars:** all keys from `backend/.env`, plus `ALLOWED_ORIGINS=https://your-app.vercel.app`
+**Render env vars:** all keys from `backend/.env`, plus `ALLOWED_ORIGINS=https://your-app.vercel.app`,
+`ENVIRONMENT=production` and a `JWT_SECRET` of at least 32 bytes (the Blueprint generates one).
+
+> With `ENVIRONMENT=production`, the backend refuses to start if `JWT_SECRET` is missing,
+> shorter than 32 bytes or still the development default. When this happens, Render keeps
+> the request open while the service fails to boot, and Vercel returns `502 ROUTER_EXTERNAL_TARGET_ERROR`.
+
+> An unreachable `DATABASE_URL` no longer stops the backend from booting. Planning, budget
+> and search continue to work. Accounts and saved plans fail until the database returns, and
+> `/readyz` reports 503 during the outage. Free Render Postgres expires after 30 days, so use a
+> Neon or Supabase URL for a database that lasts.
 
 > `ALLOWED_ORIGINS` must list the Vercel domain. The API only accepts browser
 > requests from origins named there, and a blocked one surfaces in the browser as

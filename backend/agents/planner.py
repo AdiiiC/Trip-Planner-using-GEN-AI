@@ -4,7 +4,7 @@ import re
 from collections.abc import AsyncIterator
 from datetime import date
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field, field_validator
 
@@ -146,7 +146,7 @@ def _message_text(message: AIMessage) -> str:
 
 
 async def _complete_itinerary(messages: list, expected_days: set[int]) -> str:
-    response = await ainvoke_with_fallback(messages)
+    response = await ainvoke_with_fallback(messages, prefer_finetuned=True)
     itinerary = _message_text(response)
     missing = sorted(expected_days - itinerary_days(itinerary))
 
@@ -156,7 +156,7 @@ async def _complete_itinerary(messages: list, expected_days: set[int]) -> str:
             f"Include exactly these Markdown day headings: {sorted(expected_days)} using `## Day N – Theme`. "
             "Do not summarize, omit, or refer back to the earlier response."
         ))
-        response = await ainvoke_with_fallback([*messages, response, correction])
+        response = await ainvoke_with_fallback([*messages, response, correction], prefer_finetuned=True)
         itinerary = _message_text(response)
 
     missing = sorted(expected_days - itinerary_days(itinerary))
@@ -174,23 +174,27 @@ def _plan_context(inp: PlanInput) -> str:
     )
 
 
-async def generate_itinerary(inp: PlanInput) -> AsyncIterator[str]:
-    msgs = _itinerary_prompt.format_messages(
-        city=inp.city,
-        days=inp.days,
-        travel_date=inp.travel_date,
-        interests=", ".join(inp.interests) if inp.interests else "general sightseeing",
-        budget=inp.budget,
-        travel_style=inp.travel_style,
-        dietary=inp.dietary,
-        currency=inp.currency,
-    )
+def itinerary_requests(inp: PlanInput) -> list[tuple[list[BaseMessage], set[int], bool]]:
+    """Every LLM call `generate_itinerary` makes, as (messages, expected days, ends with logistics).
+
+    The fine-tuning dataset is built from this too, so the model trains on the
+    exact prompts it is served.
+    """
     expected_days = set(range(1, inp.days + 1))
     if inp.days <= 3:
-        yield await _complete_itinerary(msgs, expected_days)
-        return
+        msgs = _itinerary_prompt.format_messages(
+            city=inp.city,
+            days=inp.days,
+            travel_date=inp.travel_date,
+            interests=", ".join(inp.interests) if inp.interests else "general sightseeing",
+            budget=inp.budget,
+            travel_style=inp.travel_style,
+            dietary=inp.dietary,
+            currency=inp.currency,
+        )
+        return [(msgs, expected_days, True)]
 
-    batches: list[str] = []
+    requests: list[tuple[list[BaseMessage], set[int], bool]] = []
     for start_day in range(1, inp.days + 1, 2):
         end_day = min(start_day + 1, inp.days)
         batch_days = set(range(start_day, end_day + 1))
@@ -198,7 +202,7 @@ async def generate_itinerary(inp: PlanInput) -> AsyncIterator[str]:
         system = SYSTEM_PROMPT if last_batch else SYSTEM_PROMPT.replace(
             " End every itinerary with a '## Logistics & Packing Tips' section.", ""
         )
-        batch_messages = [
+        batch_messages: list[BaseMessage] = [
             SystemMessage(content=system),
             HumanMessage(content=(
                 f"This is part of a {inp.days}-day trip. Generate only Day {start_day} through Day {end_day}.\n"
@@ -207,10 +211,16 @@ async def generate_itinerary(inp: PlanInput) -> AsyncIterator[str]:
                 f"{'End with `## Logistics & Packing Tips`.' if last_batch else 'Do not add an overview, conclusion, or logistics section.'}"
             )),
         ]
-        batches.append(await _complete_itinerary(batch_messages, batch_days))
+        requests.append((batch_messages, batch_days, last_batch))
+    return requests
 
+
+async def generate_itinerary(inp: PlanInput) -> AsyncIterator[str]:
+    batches = [
+        await _complete_itinerary(msgs, days) for msgs, days, _ in itinerary_requests(inp)
+    ]
     itinerary = "\n\n".join(batches)
-    missing = sorted(expected_days - itinerary_days(itinerary))
+    missing = sorted(set(range(1, inp.days + 1)) - itinerary_days(itinerary))
     if missing:
         raise RuntimeError(f"The generated itinerary is incomplete (missing days: {missing}).")
     yield itinerary
