@@ -219,6 +219,13 @@ def build_requests(inputs: list) -> list[dict]:
     return list(pending.values())
 
 
+async def _preflight() -> None:
+    from agents.llm import ainvoke_with_fallback
+    from langchain_core.messages import HumanMessage
+
+    await ainvoke_with_fallback([HumanMessage(content="Reply with OK.")])
+
+
 async def _distil(pending: list[dict], concurrency: int, raw_path: pathlib.Path) -> tuple[int, int]:
     from agents.llm import ainvoke_with_fallback, primary_model_name
     from langchain_core.messages import HumanMessage, SystemMessage
@@ -301,6 +308,13 @@ def main() -> None:
 
     pending = [e for e in build_requests(sample_inputs(args.n, args.seed)) if e["id"] not in done]
     log.info("%d prompts to distil (%d already on disk)", len(pending), len(done))
+    try:
+        asyncio.run(_preflight())
+    except Exception as exc:
+        raise SystemExit(
+            f"Teacher model unreachable ({type(exc).__name__}). Check GROQ_API_KEY and that "
+            "this network allows api.groq.com (and openrouter.ai for the fallback)."
+        ) from exc
     kept, rejected = asyncio.run(_distil(pending, args.concurrency, raw_path))
     log.info("kept %d, rejected %d by quality filter", kept, rejected)
     log.info("splits: %s", write_splits(raw_path, args.out))
