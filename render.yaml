@@ -1,0 +1,39 @@
+# Render Blueprint for the FastAPI backend.
+# Secrets marked `sync: false` are entered once in the Render dashboard.
+services:
+  - type: web
+    name: trip-planner-using-gen-ai
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    # Liveness only: /readyz would pull the planner out of rotation whenever the database is down.
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: ENVIRONMENT
+        value: production
+      # Production boot refuses a JWT secret shorter than 32 bytes; this is 256 bits.
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ALLOWED_ORIGINS
+        value: https://tripplanner-sand.vercel.app
+      - key: APP_BASE_URL
+        value: https://tripplanner-sand.vercel.app
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
+      - key: EXA_API_KEY
+        sync: false
+      # Free Render Postgres expires after 30 days; a Neon/Supabase URL does not.
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SENTRY_DSN_BACKEND
+        sync: false

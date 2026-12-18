@@ -106,7 +106,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # frontend is down, so it is louder than a warning.
     for problem in settings.browser_access_warnings():
         logger.error("browser access blocked", extra={"problem": problem})
-    init_db()
+    # An unreachable or expired database (e.g. a lapsed free-tier Postgres) used to
+    # abort boot and take every stateless route down with it. Accounts and saved
+    # plans fail per request instead, and /readyz reports the outage.
+    try:
+        init_db()
+    except Exception as exc:
+        logger.critical(
+            "database init failed; starting without accounts or saved plans",
+            extra={"error_type": type(exc).__name__},
+            exc_info=True,
+        )
     yield
 
 
