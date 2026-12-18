@@ -39,6 +39,8 @@ class ItineraryScore:
 
 def _day_sections(markdown: str) -> list[str]:
     starts = [m.start() for m in _DAY_HEADING.finditer(markdown)]
+    if not starts:
+        return []
     ends = [*starts[1:], len(markdown)]
     return [markdown[s:e] for s, e in zip(starts, ends, strict=True)]
 

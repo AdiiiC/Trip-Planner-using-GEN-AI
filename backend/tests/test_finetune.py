@@ -52,6 +52,11 @@ def test_unpriced_days_are_rejected():
     assert score_itinerary(no_prices, {1, 2}, "USD", True).cost_coverage == 0.5
 
 
+def test_reply_without_day_headings_is_rejected_not_crashed():
+    s = score_itinerary("I'm sorry, I can't plan that trip.", {1}, "USD", True)
+    assert not s.passed and s.day_coverage == 0.0 and s.cost_coverage == 0.0
+
+
 def test_ordinary_words_are_not_mistaken_for_currency_codes():
     s = score_itinerary("## Day 1 – Walk\nWalk 2 for fun and see the sea.\n", {1}, "USD", False)
     assert s.cost_coverage == 0.0
