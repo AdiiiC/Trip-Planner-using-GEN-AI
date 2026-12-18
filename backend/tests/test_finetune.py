@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from agents import llm
 from agents.planner import PlanInput, itinerary_requests
-from finetune.build_dataset import build_requests, sample_inputs, split_for, to_chat
+from finetune.build_dataset import build_requests, is_daily_limit, sample_inputs, split_for, to_chat
 from finetune.evaluate import summarise, to_markdown
 from finetune.quality import rouge_l_f1, score_itinerary
 
@@ -91,6 +91,13 @@ def test_training_prompts_are_the_served_prompts():
     [example] = build_requests([inp])
     assert example["prompt"] == served
     assert [m["role"] for m in served] == ["system", "user"]
+
+
+def test_only_a_daily_quota_stops_the_build():
+    per_day = "Rate limit reached ... on requests per day (RPD): Limit 100, Used 100"
+    per_min = "Rate limit reached ... on tokens per minute (TPM): Limit 8000, Used 7900"
+    assert is_daily_limit(RuntimeError(per_day))
+    assert not is_daily_limit(RuntimeError(per_min))
 
 
 def test_sampling_is_reproducible_and_valid():

@@ -1,4 +1,4 @@
-"""Build the itinerary fine-tuning set by distilling the production teacher model.
+"""Build the itinerary fine-tuning set by distilling a stronger teacher model.
 
 Prompts are produced by `agents.planner.itinerary_requests`, the same function the
 API uses, so the student is trained on exactly what it will be served. Teacher
@@ -7,9 +7,11 @@ outputs that fail `finetune.quality` are dropped rather than taught.
     cd backend
     python -m finetune.build_dataset --n 800 --out finetune/data
 
-Re-running appends to raw.jsonl (already generated prompts are skipped) and then
-rewrites the train/val/test splits. Splits are by destination, so no test city
-is ever seen in training.
+The teacher defaults to Groq `openai/gpt-oss-120b`, which has its own quota, so a
+long run cannot starve the live planner (`gpt-oss-20b`). When the provider's daily
+limit is hit the run stops cleanly; re-run it later and it resumes. Accepted and
+rejected prompts are both recorded, so nothing is paid for twice. Splits are by
+destination, so no test city is ever seen in training.
 """
 
 from __future__ import annotations
@@ -219,23 +221,68 @@ def build_requests(inputs: list) -> list[dict]:
     return list(pending.values())
 
 
-async def _preflight() -> None:
-    from agents.llm import ainvoke_with_fallback
-    from langchain_core.messages import HumanMessage
+def make_teacher(provider: str, model: str):
+    """A dedicated teacher client: no fallback, so every example has one known source."""
+    from config import settings
 
-    await ainvoke_with_fallback([HumanMessage(content="Reply with OK.")])
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+
+        return ChatGroq(
+            model_name=model,
+            temperature=0.3,
+            timeout=180,
+            max_retries=6,  # the SDK waits out per-minute 429s using retry-after
+            api_key=settings.groq_api_key or None,
+            reasoning_format="parsed",
+        )
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=model,
+        temperature=0.3,
+        timeout=180,
+        max_retries=6,
+        api_key=settings.openrouter_api_key,
+        base_url="https://openrouter.ai/api/v1",
+    )
 
 
-async def _distil(pending: list[dict], concurrency: int, raw_path: pathlib.Path) -> tuple[int, int]:
-    from agents.llm import ainvoke_with_fallback, primary_model_name
+def is_daily_limit(exc: BaseException) -> bool:
+    """Per-minute 429s clear in seconds; a per-day one will not clear this run."""
+    text = str(exc).lower()
+    return "per day" in text or "(rpd)" in text or "(tpd)" in text
+
+
+def _load_ids(path: pathlib.Path) -> set[str]:
+    if not path.exists():
+        return set()
+    return {json.loads(line)["id"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+
+def _append(path: pathlib.Path, record: dict) -> None:
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+async def _run(pending: list[dict], teacher, teacher_name: str, concurrency: int, out: pathlib.Path) -> dict:
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    try:
+        await teacher.ainvoke([HumanMessage(content="Reply with OK.")])
+    except Exception as exc:
+        raise SystemExit(
+            f"Teacher {teacher_name} unusable ({type(exc).__name__}: {str(exc)[:200]}). Check the API key, "
+            "the daily quota, and that this network allows the provider (see SSL_CERT_FILE in the README)."
+        ) from exc
+
     sem = asyncio.Semaphore(concurrency)
-    kept = rejected = 0
-    lock = asyncio.Lock()
+    stop = asyncio.Event()
+    counts = {"kept": 0, "rejected": 0, "failed": 0}
 
     async def one(example: dict) -> None:
-        nonlocal kept, rejected
+        if stop.is_set():
+            return
         msgs = [
             SystemMessage(content=m["content"])
             if m["role"] == "system"
@@ -243,41 +290,59 @@ async def _distil(pending: list[dict], concurrency: int, raw_path: pathlib.Path)
             for m in example["prompt"]
         ]
         async with sem:
+            if stop.is_set():
+                return
             try:
-                reply = await ainvoke_with_fallback(msgs)
+                reply = await teacher.ainvoke(msgs)
             except Exception as exc:
+                if is_daily_limit(exc):
+                    if not stop.is_set():
+                        log.warning(
+                            "daily limit reached for %s; stopping. Re-run later to resume.", teacher_name
+                        )
+                    stop.set()
+                    return
+                counts["failed"] += 1
                 log.warning("teacher call failed for %s: %s", example["id"], type(exc).__name__)
                 return
         text = reply.content if isinstance(reply.content, str) else str(reply.content)
         meta = example["meta"]
-        score = score_itinerary(
-            text,
-            set(meta["expected_days"]),
-            meta["currency"],
-            meta["expects_logistics"],
-        )
-        async with lock:
-            if not score.passed:
-                rejected += 1
-                return
-            kept += 1
-            record = {
-                **example,
-                "completion": [{"role": "assistant", "content": text.strip()}],
-                "meta": {**meta, "teacher": primary_model_name(), "score": score.as_dict()},
-            }
-            with raw_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        score = score_itinerary(text, set(meta["expected_days"]), meta["currency"], meta["expects_logistics"])
+        if score.passed:
+            counts["kept"] += 1
+            _append(
+                out / "raw.jsonl",
+                {
+                    **example,
+                    "completion": [{"role": "assistant", "content": text.strip()}],
+                    "meta": {**meta, "teacher": teacher_name, "score": score.as_dict()},
+                },
+            )
+        else:
+            counts["rejected"] += 1
+            _append(
+                out / "rejected.jsonl",
+                {"id": example["id"], "teacher": teacher_name, "score": score.as_dict()},
+            )
+        done = counts["kept"] + counts["rejected"]
+        if done % 10 == 0:
+            log.info(
+                "progress: %d kept, %d rejected, %d failed",
+                counts["kept"],
+                counts["rejected"],
+                counts["failed"],
+            )
 
     await asyncio.gather(*(one(e) for e in pending))
-    return kept, rejected
+    return counts
 
 
 def write_splits(raw_path: pathlib.Path, out: pathlib.Path) -> dict[str, int]:
     splits: dict[str, list[str]] = {"train": [], "val": [], "test": []}
-    for line in raw_path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            splits[split_for(json.loads(line)["meta"]["city"])].append(line)
+    if raw_path.exists():
+        for line in raw_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                splits[split_for(json.loads(line)["meta"]["city"])].append(line)
     for name, lines in splits.items():
         (out / f"{name}.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     return {name: len(lines) for name, lines in splits.items()}
@@ -292,31 +357,30 @@ def main() -> None:
     )
     parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("finetune/data"))
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--provider", choices=["groq", "openrouter"], default="groq")
+    parser.add_argument("--teacher-model", default="openai/gpt-oss-120b")
+    parser.add_argument("--concurrency", type=int, default=2)
+    parser.add_argument("--max-calls", type=int, help="cap teacher calls this run, e.g. to fit a daily quota")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     args.out.mkdir(parents=True, exist_ok=True)
     raw_path = args.out / "raw.jsonl"
-    done = set()
-    if raw_path.exists():
-        done = {
-            json.loads(line)["id"]
-            for line in raw_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        }
-
+    done = _load_ids(raw_path) | _load_ids(args.out / "rejected.jsonl")
     pending = [e for e in build_requests(sample_inputs(args.n, args.seed)) if e["id"] not in done]
-    log.info("%d prompts to distil (%d already on disk)", len(pending), len(done))
-    try:
-        asyncio.run(_preflight())
-    except Exception as exc:
-        raise SystemExit(
-            f"Teacher model unreachable ({type(exc).__name__}). Check GROQ_API_KEY and that "
-            "this network allows api.groq.com (and openrouter.ai for the fallback)."
-        ) from exc
-    kept, rejected = asyncio.run(_distil(pending, args.concurrency, raw_path))
-    log.info("kept %d, rejected %d by quality filter", kept, rejected)
+    total = len(pending)
+    if args.max_calls is not None:
+        pending = pending[: args.max_calls]
+    teacher_name = f"{args.provider}:{args.teacher_model}"
+    log.info("%d prompts left (%d done); sending %d to %s", total, len(done), len(pending), teacher_name)
+
+    counts = asyncio.run(
+        _run(
+            pending, make_teacher(args.provider, args.teacher_model), teacher_name, args.concurrency, args.out
+        )
+    )
+    log.info("this run: %s", counts)
     log.info("splits: %s", write_splits(raw_path, args.out))
 
 
