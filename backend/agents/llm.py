@@ -78,14 +78,58 @@ def _get_fallback_llm(*, json_mode: bool, temperature: float, timeout: int):
     )
 
 
+def _get_finetuned_llm(*, temperature: float, timeout: int):
+    """The self-hosted LoRA itinerary model. Returns None if not configured."""
+    if not settings.has_finetuned:
+        return None
+    try:
+        from langchain_openai import ChatOpenAI
+    except ImportError:
+        log.warning("langchain-openai not installed; fine-tuned model disabled")
+        return None
+    return ChatOpenAI(
+        model=settings.finetuned_model,
+        temperature=temperature,
+        timeout=timeout,
+        max_retries=0,
+        # vLLM and Ollama ignore the key unless started with one, but the client requires a value.
+        api_key=settings.finetuned_api_key or "not-needed",
+        base_url=settings.finetuned_base_url,
+    )
+
+
 async def ainvoke_with_fallback(
     messages: list[BaseMessage],
     *,
     json_mode: bool = False,
     temperature: float = 0.3,
     timeout: int = 60,
+    prefer_finetuned: bool = False,
 ):
-    """Invoke primary LLM; on failure fall back to secondary provider."""
+    """Invoke primary LLM; on failure fall back to secondary provider.
+
+    `prefer_finetuned` tries the self-hosted itinerary model first. Only the
+    itinerary prompt it was trained on should set it.
+    """
+    if prefer_finetuned and not json_mode:
+        finetuned = _get_finetuned_llm(temperature=temperature, timeout=timeout)
+        if finetuned is not None:
+            started = time.perf_counter()
+            try:
+                result = await finetuned.ainvoke(messages)
+            except Exception as exc:
+                metrics.incr("llm.finetuned_failure")
+                log.warning(
+                    "fine-tuned LLM failed, trying groq",
+                    extra={"provider": "finetuned", "model": settings.finetuned_model,
+                           "error_type": type(exc).__name__},
+                )
+            else:
+                metrics.incr("llm.finetuned_success")
+                log.info("llm invoke", extra={"provider": "finetuned", "model": settings.finetuned_model,
+                         "duration_ms": round((time.perf_counter() - started) * 1000, 1)})
+                return result
+
     primary = get_llm(json_mode=json_mode, temperature=temperature, timeout=timeout)
     started = time.perf_counter()
     try:

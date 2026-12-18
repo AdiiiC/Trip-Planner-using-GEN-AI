@@ -1,0 +1,9 @@
+# Training-only dependencies, kept out of the API image. Needs a CUDA GPU for QLoRA.
+#   pip install -r backend/finetune/requirements.txt
+torch>=2.4
+transformers>=4.51
+peft>=0.15
+trl>=0.20
+datasets>=3.0
+accelerate>=1.0
+bitsandbytes>=0.45; sys_platform == "linux"
