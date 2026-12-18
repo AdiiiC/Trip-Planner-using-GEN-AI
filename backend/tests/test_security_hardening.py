@@ -48,6 +48,13 @@ def test_missing_llm_key_does_not_fail_readiness(client):
     assert r.status_code == 200
 
 
+def test_unreachable_database_does_not_block_startup():
+    """An expired free-tier database once kept the whole API, planner included, offline."""
+    with patch("main.init_db", side_effect=ConnectionRefusedError("db gone")), \
+         TestClient(main.app) as c:
+        assert c.get("/healthz").status_code == 200
+
+
 # ── injection ─────────────────────────────────────────────────────────────────
 
 def test_download_filename_cannot_inject_headers():
